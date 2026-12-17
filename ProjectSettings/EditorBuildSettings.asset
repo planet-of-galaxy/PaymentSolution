@@ -4,5 +4,8 @@
 EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
-  m_Scenes: []
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Scenes/Payment.unity
+    guid: 4d8ba3e0522dd6048a4b20841840126c
   m_configObjects: {}

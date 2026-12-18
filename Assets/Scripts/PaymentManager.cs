@@ -1,102 +1,68 @@
-using UnityEngine;
-using UnityEngine.Scripting;
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 
-public class PaymentManager : MonoBehaviour
+public sealed class PaymentManager
 {
-    [Header("WeChat Configuration")]
-    [SerializeField] private string appId;
+    public static PaymentManager Instance { get; } = new PaymentManager();
 
-    [Header("Payment Parameters")]
-    [SerializeField] private string partnerId;
-    [SerializeField] private string prepayId;
-    [SerializeField] private string nonceStr;
-    [SerializeField] private string timeStamp;
-    [SerializeField] private string sign;
+    private readonly Dictionary<PaymentChannel, IPaymentProvider> providers = new();
+    private string weChatAppId;
+    private Task initialization;
 
-    private const string BridgeClass =
-        "com.demo.wechatpaybridge.WeChatPayBridge";
-
-    private void Start()
+    private PaymentManager()
     {
-        Initialize();
     }
 
-    public void Initialize()
+    public Task InitializeAsync(string appId)
     {
-#if UNITY_ANDROID && !UNITY_EDITOR
-
-        using var unityPlayer = new AndroidJavaClass(
-            "com.unity3d.player.UnityPlayer"
-        );
-
-        using var activity =
-            unityPlayer.GetStatic<AndroidJavaObject>(
-                "currentActivity"
-            );
-
-        using var bridge = new AndroidJavaClass(BridgeClass);
-
-        bool result = bridge.CallStatic<bool>(
-            "init", activity, appId
-        );
-
-        Debug.Log($"WeChat Register: {result}");
-
-        bool installed = bridge.CallStatic<bool>(
-            "isWeChatInstalled"
-        );
-
-        Debug.Log($"WeChat Installed: {installed}");
-
-#endif
-    }
-
-    public void Pay()
-    {
-#if UNITY_ANDROID && !UNITY_EDITOR
-
-        using var bridge = new AndroidJavaClass(BridgeClass);
-
-        bridge.CallStatic(
-            "pay",
-            partnerId,
-            prepayId,
-            nonceStr,
-            timeStamp,
-            sign
-        );
-
-        Debug.Log("WeChat payment requested");
-
-#else
-
-        Debug.Log("WeChat payment mock");
-
-#endif
-    }
-
-    [Preserve]
-    public void OnWeChatPayResult(string result)
-    {
-        Debug.Log($"WeChat payment result: {result}");
-
-        switch (result)
+        if (string.IsNullOrWhiteSpace(appId))
         {
-            case "0":
-                Debug.Log("支付返回成功，等待后台确认");
-                break;
+            throw new ArgumentException("A WeChat App ID is required.", nameof(appId));
+        }
 
-            case "-1":
-                Debug.LogError("支付失败");
-                break;
+        if (weChatAppId == null)
+        {
+            var provider = new WeChatPaymentProvider(appId);
+            providers.Add(provider.Channel, provider);
+            weChatAppId = appId;
+        }
+        else if (weChatAppId != appId)
+        {
+            throw new InvalidOperationException("PaymentManager is already configured with a different WeChat App ID.");
+        }
 
-            case "-2":
-                Debug.Log("用户取消支付");
-                break;
+        if (initialization == null || initialization.IsCompleted)
+        {
+            var tasks = new List<Task>(providers.Count);
+            foreach (var provider in providers.Values)
+            {
+                if (!provider.IsInitialized)
+                {
+                    tasks.Add(InitializeProviderAsync(provider));
+                }
+            }
 
-            default:
-                Debug.LogWarning($"未知支付结果: {result}");
-                break;
+            initialization = Task.WhenAll(tasks);
+        }
+
+        return initialization;
+    }
+
+    public IPaymentProvider GetProvider(PaymentChannel channel)
+    {
+        return providers.TryGetValue(channel, out var provider) ? provider : null;
+    }
+
+    private static async Task InitializeProviderAsync(IPaymentProvider provider)
+    {
+        try
+        {
+            await provider.InitializeAsync();
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // Keep the provider registered so callers can inspect its availability.
         }
     }
 }

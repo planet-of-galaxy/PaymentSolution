@@ -1,7 +1,9 @@
 public class WeChatPaymentRequest : PaymentRequest
 {
-    public override PaymentChannel Channel
-        => PaymentChannel.WeChat;
+    public WeChatPaymentRequest(PaymentProduct product, string userId, string orderId)
+        : base(product, userId, orderId, PaymentChannel.WeChat)
+    {
+    }
 
     public string PartnerId { get; set; }
 

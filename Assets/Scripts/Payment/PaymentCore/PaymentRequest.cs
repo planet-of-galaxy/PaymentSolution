@@ -1,4 +1,4 @@
-public sealed class PaymentRequest
+public class PaymentRequest
 {
     public PaymentProduct Product { get; private set; }
     public string UserId { get; private set; }

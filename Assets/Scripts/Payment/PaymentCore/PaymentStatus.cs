@@ -4,4 +4,5 @@ public enum PaymentStatus
     Failure = 1,
     Cancelled = 2,
     Unknown = 3,
+    Verifying = 4,
 }

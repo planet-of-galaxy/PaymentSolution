@@ -12,6 +12,7 @@ public class WeChatPaymentProvider : IPaymentProvider
     private readonly string _appId;
 
     private AndroidJavaClass _bridge;
+    private WeChatPaymentCallback _callback;
     private WeChatPaymentRequest _currentRequest;
 
     public PaymentChannel Channel => PaymentChannel.WeChat;
@@ -43,12 +44,15 @@ public class WeChatPaymentProvider : IPaymentProvider
         using var activity = unityPlayer
             .GetStatic<AndroidJavaObject>("currentActivity");
 
-        IsInitialized = _bridge.CallStatic<bool>(
+        bool initialized = _bridge.CallStatic<bool>(
             "init", activity, _appId);
 
-        if (!IsInitialized)
+        if (!initialized)
             throw new InvalidOperationException(
                 "WeChat SDK initialization failed.");
+
+        _callback = WeChatPaymentCallback.Create(this);
+        IsInitialized = true;
 
         return Task.CompletedTask;
     }
@@ -126,21 +130,16 @@ public class WeChatPaymentProvider : IPaymentProvider
         if (_currentRequest == null)
             return;
 
-        PaymentStatus status = result switch
+        var (status, message) = result switch
         {
-            "0"  => PaymentStatus.Verifying,
-            "-1" => PaymentStatus.Failed,
-            "-2" => PaymentStatus.Cancelled,
-            _    => PaymentStatus.Unknown
+            "0" => (PaymentStatus.Verifying, "WeChat payment is awaiting server verification."),
+            "-1" => (PaymentStatus.Failure, "WeChat payment failed."),
+            "-2" => (PaymentStatus.Cancelled, "WeChat payment was cancelled."),
+            _ => (PaymentStatus.Unknown, "WeChat returned an unknown payment result."),
         };
 
-        var paymentResult = new PaymentResult
-        {
-            OrderId = _currentRequest.OrderId,
-            Channel = Channel,
-            Status = status,
-            ErrorCode = result
-        };
+        var paymentResult = new PaymentResult(
+            status, message, _currentRequest.OrderId, Channel, status == PaymentStatus.Verifying ? null : result);
 
         _currentRequest = null;
 
@@ -153,6 +152,12 @@ public class WeChatPaymentProvider : IPaymentProvider
 
     public void Dispose()
     {
+        if (_callback != null)
+        {
+            _callback.Release();
+            _callback = null;
+        }
+
         _bridge?.Dispose();
         _bridge = null;
 

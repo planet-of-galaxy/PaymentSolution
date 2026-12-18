@@ -7,4 +7,5 @@ public enum PaymentChannel
     GooglePlay = 4,
     AppleAppStore = 5,
     PayPal = 6,
+    Mock = 7,
 }

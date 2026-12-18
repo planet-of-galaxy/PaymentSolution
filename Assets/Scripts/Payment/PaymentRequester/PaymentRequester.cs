@@ -11,9 +11,11 @@ public static class PaymentRequester
     public const string BaseUrl = "http://127.0.0.1:8787";
 
     private const string ProductsPath = "payment/products";
+    private const string ChannelsPath = "payment/channels";
     private const string OrdersPath = "payment/orders";
     private const string OrderPathPrefix = OrdersPath + "/";
     private const string CompletePaymentPath = "mock/payment/complete";
+    private const string PayMockOrderPath = "mock/payment/pay";
     private const string BalancePath = "user/balance";
     private const string ConsumeCreditsPath = "user/credits/consume";
 
@@ -24,23 +26,40 @@ public static class PaymentRequester
 
     private static readonly Uri BaseUri = new Uri(BaseUrl + "/");
 
-    public static Task<MockPaymentProduct[]> GetProductsAsync(CancellationToken cancellationToken = default)
+    public static Task<MockPaymentProduct[]> GetProductsAsync(CancellationToken cancellationToken = default, Uri serverUri = null)
     {
-        return SendAsync<MockPaymentProduct[]>(HttpMethod.Get, ProductsPath, null, cancellationToken);
+        return SendAsync<MockPaymentProduct[]>(HttpMethod.Get, ProductsPath, null, cancellationToken, serverUri);
+    }
+
+    public static Task<string[]> GetChannelsAsync(CancellationToken cancellationToken, Uri serverUri)
+    {
+        return SendAsync<string[]>(HttpMethod.Get, ChannelsPath, null, cancellationToken, serverUri);
     }
 
     public static Task<MockPaymentOrder> CreateOrderAsync(
-        string productId, string userId = null, CancellationToken cancellationToken = default)
+        string productId, string userId = null, CancellationToken cancellationToken = default,
+        PaymentChannel? channel = null, Uri serverUri = null)
     {
         var body = new JObject { ["productId"] = productId };
+        if (channel.HasValue)
+        {
+            body["channel"] = channel.Value.ToString().ToLowerInvariant();
+        }
         AddUserId(body, userId);
-        return SendAsync<MockPaymentOrder>(HttpMethod.Post, OrdersPath, body, cancellationToken);
+        return SendAsync<MockPaymentOrder>(HttpMethod.Post, OrdersPath, body, cancellationToken, serverUri);
     }
 
-    public static Task<MockPaymentOrder> GetOrderAsync(string orderId, CancellationToken cancellationToken = default)
+    public static Task<MockPaymentOrder> GetOrderAsync(
+        string orderId, CancellationToken cancellationToken = default, Uri serverUri = null)
     {
         var path = OrderPathPrefix + Uri.EscapeDataString(orderId);
-        return SendAsync<MockPaymentOrder>(HttpMethod.Get, path, null, cancellationToken);
+        return SendAsync<MockPaymentOrder>(HttpMethod.Get, path, null, cancellationToken, serverUri);
+    }
+
+    public static Task<MockPaymentOrder> PayMockOrderAsync(string orderId, CancellationToken cancellationToken, Uri serverUri)
+    {
+        var body = new JObject { ["orderId"] = orderId };
+        return SendAsync<MockPaymentOrder>(HttpMethod.Post, PayMockOrderPath, body, cancellationToken, serverUri);
     }
 
     public static Task<MockPaymentOrder> CompletePaymentAsync(
@@ -88,10 +107,11 @@ public static class PaymentRequester
         }
     }
 
-    private static async Task<T> SendAsync<T>(HttpMethod method, string path, JObject body, CancellationToken cancellationToken)
+    private static async Task<T> SendAsync<T>(
+        HttpMethod method, string path, JObject body, CancellationToken cancellationToken, Uri serverUri = null)
         where T : class
     {
-        using var request = new HttpRequestMessage(method, new Uri(BaseUri, path));
+        using var request = new HttpRequestMessage(method, new Uri(serverUri ?? BaseUri, path));
         if (body != null)
         {
             request.Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json");

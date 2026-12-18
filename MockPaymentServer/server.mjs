@@ -16,6 +16,10 @@ const resultStatuses = new Map([
   ['failed', 'failed'],
   ['cancelled', 'cancelled'],
 ]);
+const mockPaymentResult = process.env.MOCK_PAYMENT_RESULT ?? 'success';
+if (!resultStatuses.has(mockPaymentResult)) {
+  throw new Error('MOCK_PAYMENT_RESULT must be success, failed, or cancelled.');
+}
 
 class ApiError extends Error {
   constructor(status, code, message) {
@@ -74,7 +78,10 @@ function getOrder(orderId) {
   return order;
 }
 
-function createOrder({ productId, userId }) {
+function createOrder({ productId, userId, channel = 'mock' }) {
+  if (channel !== 'mock') {
+    throw new ApiError(400, 'unsupported_channel', 'The payment channel is unavailable.');
+  }
   const product = products.get(requiredString(productId, 'productId'));
   if (!product) {
     throw new ApiError(404, 'product_not_found', 'Product does not exist.');
@@ -139,8 +146,14 @@ const server = createServer(async (request, response) => {
     switch (`${request.method} ${pathname}`) {
       case 'GET /payment/products':
         return sendJson(response, 200, [...products.values()]);
+      case 'GET /payment/channels':
+        return sendJson(response, 200, ['mock']);
       case 'POST /payment/orders':
         return sendJson(response, 201, createOrder(await readJson(request)));
+      case 'POST /mock/payment/pay': {
+        const { orderId } = await readJson(request);
+        return sendJson(response, 200, completePayment({ orderId, result: mockPaymentResult }));
+      }
       case 'POST /mock/payment/complete':
         return sendJson(response, 200, completePayment(await readJson(request)));
       case 'GET /user/balance':

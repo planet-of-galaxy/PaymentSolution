@@ -8,4 +8,5 @@ public enum PaymentChannel
     AppleAppStore = 5,
     PayPal = 6,
     Mock = 7,
+    WeChatTest = 8,
 }

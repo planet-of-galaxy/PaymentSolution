@@ -20,9 +20,12 @@ public sealed class PaymentPanel : MonoBehaviour
 
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource channelRequest;
+    private TaskCompletionSource<bool> mockCheckoutDecision;
     private Uri serverUri;
     private string pendingOrderId;
     private PaymentChannel pendingChannel;
+    private PaymentResult pendingWeChatTestResult;
+    private bool cancelMockOrder;
     private bool checkingOut;
 
     private Font font;
@@ -36,6 +39,7 @@ public sealed class PaymentPanel : MonoBehaviour
     private Text menuTitle;
     private Text menuStatus;
     private RectTransform channels;
+    private Text menuCloseLabel;
 
     private void Awake()
     {
@@ -131,30 +135,53 @@ public sealed class PaymentPanel : MonoBehaviour
         {
             var offeredChannels = await PaymentRequester.GetChannelsAsync(token, serverUri);
             var availableChannels = new HashSet<PaymentChannel>();
+            bool? weChatAvailable = null;
             foreach (var offeredChannel in offeredChannels)
             {
                 token.ThrowIfCancellationRequested();
-                if (string.Equals(offeredChannel, "mock", StringComparison.OrdinalIgnoreCase))
+                PaymentChannel? channel = offeredChannel?.ToLowerInvariant() switch
                 {
-                    availableChannels.Add(PaymentChannel.Mock);
-                }
-                else if (string.Equals(offeredChannel, "wechat", StringComparison.OrdinalIgnoreCase))
+                    "mock" => PaymentChannel.Mock,
+                    "wechat" => PaymentChannel.WeChat,
+                    "wechat_test" => PaymentChannel.WeChatTest,
+                    _ => null,
+                };
+                if (channel is PaymentChannel.WeChat or PaymentChannel.WeChatTest)
                 {
-                    if (!availableChannels.Contains(PaymentChannel.WeChat) && await IsWeChatAvailableAsync())
+                    weChatAvailable ??= await IsWeChatAvailableAsync();
+                    if (weChatAvailable != true)
                     {
-                        availableChannels.Add(PaymentChannel.WeChat);
+                        continue;
                     }
+                }
+                if (channel.HasValue)
+                {
+                    availableChannels.Add(channel.Value);
                 }
             }
 
             token.ThrowIfCancellationRequested();
             foreach (var channel in availableChannels)
             {
-                AddButton(channels, channel == PaymentChannel.WeChat ? "微信支付" : "模拟支付",
-                    () => _ = StartPaymentAsync(product, channel));
+                var label = channel switch
+                {
+                    PaymentChannel.WeChat => "微信支付",
+                    PaymentChannel.WeChatTest => "微信支付（联调）",
+                    _ => "模拟支付",
+                };
+                AddButton(channels, label, () => _ = StartPaymentAsync(product, channel));
             }
 
-            SetMenuStatus(availableChannels.Count == 0 ? "当前没有可用的支付方式。" : "");
+            if (availableChannels.Count != 0)
+            {
+                SetMenuStatus("");
+            }
+            else
+            {
+                SetMenuStatus(weChatAvailable == false
+                    ? "微信支付不可用。请在 Android 真机安装微信并配置微信 App ID。"
+                    : "当前没有可用的支付方式。");
+            }
         }
         catch (Exception exception)
         {
@@ -196,6 +223,7 @@ public sealed class PaymentPanel : MonoBehaviour
     private void CloseMenu()
     {
         channelRequest?.Cancel();
+        mockCheckoutDecision?.TrySetResult(false);
         menu.gameObject.SetActive(false);
         UpdateControls();
     }
@@ -209,6 +237,8 @@ public sealed class PaymentPanel : MonoBehaviour
 
         checkingOut = true;
         pendingChannel = channel;
+        pendingWeChatTestResult = null;
+        cancelMockOrder = false;
         CloseMenu();
         SetStatus("正在发起支付…", MutedColor);
         var token = lifetime.Token;
@@ -236,17 +266,31 @@ public sealed class PaymentPanel : MonoBehaviour
                 return;
             }
 
-            if (channel == PaymentChannel.WeChat && !await StartWeChatPaymentAsync(product, order, token))
+            if (channel == PaymentChannel.Mock)
             {
-                return;
+                cancelMockOrder = !await ConfirmMockPaymentAsync(product, order, token);
+            }
+            else if (channel is PaymentChannel.WeChat or PaymentChannel.WeChatTest)
+            {
+                var isTest = channel == PaymentChannel.WeChatTest;
+                var result = await StartWeChatPaymentAsync(product, order, isTest, token);
+                if (isTest)
+                {
+                    pendingWeChatTestResult = result;
+                }
+                else if (result.Status is PaymentStatus.Failure or PaymentStatus.Cancelled)
+                {
+                    ShowWeChatFailure(result);
+                    return;
+                }
             }
 
             token.ThrowIfCancellationRequested();
             pendingOrderId = order.OrderId;
             SetStatus("正在确认支付结果…", MutedColor);
-            if (channel == PaymentChannel.Mock)
+            if (channel is PaymentChannel.Mock or PaymentChannel.WeChatTest)
             {
-                order = await PaymentRequester.PayMockOrderAsync(order.OrderId, token, serverUri);
+                order = await CompleteMockOrderAsync(order.OrderId, token);
             }
             else
             {
@@ -281,8 +325,36 @@ public sealed class PaymentPanel : MonoBehaviour
         }
     }
 
-    private async Task<bool> StartWeChatPaymentAsync(
+    private async Task<bool> ConfirmMockPaymentAsync(
         MockPaymentProduct product, MockPaymentOrder order, CancellationToken token)
+    {
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        mockCheckoutDecision = decision;
+        ClearChildren(channels);
+        menuTitle.text = "模拟收银台";
+        SetMenuStatus($"{ProductName(product)} · {FormatPrice(order.PriceCents, order.Currency)}");
+        menuCloseLabel.text = "取消支付";
+        AddButton(channels, "确认模拟支付", () => decision.TrySetResult(true));
+        menu.gameObject.SetActive(true);
+
+        try
+        {
+            using var registration = token.Register(() => decision.TrySetCanceled(token));
+            return await decision.Task;
+        }
+        finally
+        {
+            mockCheckoutDecision = null;
+            if (!token.IsCancellationRequested)
+            {
+                menuCloseLabel.text = "关闭";
+                CloseMenu();
+            }
+        }
+    }
+
+    private async Task<PaymentResult> StartWeChatPaymentAsync(
+        MockPaymentProduct product, MockPaymentOrder order, bool isTest, CancellationToken token)
     {
         var parameters = order.WeChat;
         if (parameters == null || !parameters.IsComplete)
@@ -301,31 +373,42 @@ public sealed class PaymentPanel : MonoBehaviour
         };
 
         using var callbackTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        callbackTimeout.CancelAfter(TimeSpan.FromMinutes(3));
-        SetStatus("请在微信中完成支付…", MutedColor);
-        PaymentResult result;
+        callbackTimeout.CancelAfter(isTest ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(3));
+        SetStatus(isTest ? "正在发起微信联调…" : "请在微信中完成支付…", MutedColor);
         try
         {
-            result = await PaymentManager.Instance.PurchaseAsync(request, callbackTimeout.Token);
+            var result = await PaymentManager.Instance.PurchaseAsync(request, callbackTimeout.Token);
+            token.ThrowIfCancellationRequested();
+            return result;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            // The native callback may be delayed. Check the order with the server.
-            return true;
+            return new PaymentResult(PaymentStatus.Unknown, "WeChat did not return a result in time.",
+                order.OrderId, PaymentChannel.WeChat, "callback_timeout");
+        }
+        catch (Exception exception) when (isTest && !token.IsCancellationRequested)
+        {
+            Debug.LogWarning($"Could not start the WeChat test payment: {exception.Message}", this);
+            return new PaymentResult(PaymentStatus.Failure, exception.Message,
+                order.OrderId, PaymentChannel.WeChat, "send_rejected");
+        }
+    }
+
+    private Task<MockPaymentOrder> CompleteMockOrderAsync(string orderId, CancellationToken token)
+    {
+        if (pendingChannel == PaymentChannel.WeChatTest)
+        {
+            var outcome = pendingWeChatTestResult.Status == PaymentStatus.Cancelled
+                ? PaymentStatus.Cancelled
+                : PaymentStatus.Failure;
+            return PaymentRequester.CompletePaymentAsync(orderId, outcome, token, serverUri);
+        }
+        if (cancelMockOrder)
+        {
+            return PaymentRequester.CompletePaymentAsync(orderId, PaymentStatus.Cancelled, token, serverUri);
         }
 
-        token.ThrowIfCancellationRequested();
-        switch (result.Status)
-        {
-            case PaymentStatus.Failure:
-                SetStatus("支付失败，请重试。", ErrorColor);
-                return false;
-            case PaymentStatus.Cancelled:
-                SetStatus("支付已取消。", MutedColor);
-                return false;
-            default:
-                return true;
-        }
+        return PaymentRequester.PayMockOrderAsync(orderId, token, serverUri);
     }
 
     private async Task CheckPaymentAsync()
@@ -343,9 +426,9 @@ public sealed class PaymentPanel : MonoBehaviour
         try
         {
             var order = await PaymentRequester.GetOrderAsync(pendingOrderId, token, serverUri);
-            if (order.Status == "pending" && pendingChannel == PaymentChannel.Mock)
+            if (order.Status == "pending" && (pendingChannel is PaymentChannel.Mock or PaymentChannel.WeChatTest))
             {
-                order = await PaymentRequester.PayMockOrderAsync(pendingOrderId, token, serverUri);
+                order = await CompleteMockOrderAsync(pendingOrderId, token);
             }
 
             token.ThrowIfCancellationRequested();
@@ -392,7 +475,7 @@ public sealed class PaymentPanel : MonoBehaviour
                 break;
             case "failed":
                 pendingOrderId = null;
-                SetStatus("支付失败，请重试。", ErrorColor);
+                ShowWeChatFailure(pendingWeChatTestResult);
                 break;
             case "cancelled":
                 pendingOrderId = null;
@@ -403,6 +486,23 @@ public sealed class PaymentPanel : MonoBehaviour
                 SetStatus("支付结果待确认，请查询订单。", MutedColor);
                 break;
         }
+    }
+
+    private void ShowWeChatFailure(PaymentResult result)
+    {
+        if (result?.Status == PaymentStatus.Cancelled)
+        {
+            SetStatus("支付已取消。", MutedColor);
+            return;
+        }
+
+        var message = result?.ErrorCode switch
+        {
+            "send_rejected" => "支付失败，微信 SDK 未能调起支付。",
+            "callback_timeout" => "支付失败，微信联调未收到回调。",
+            _ => "支付失败，请重试。",
+        };
+        SetStatus(message, ErrorColor);
     }
 
     private void UpdateControls()
@@ -433,8 +533,13 @@ public sealed class PaymentPanel : MonoBehaviour
 
     private static string FormatPrice(MockPaymentProduct product)
     {
-        var amount = (product.PriceCents / 100m).ToString("0.00", CultureInfo.InvariantCulture);
-        return product.Currency == "CNY" ? $"¥{amount}" : $"{amount} {product.Currency}";
+        return FormatPrice(product.PriceCents, product.Currency);
+    }
+
+    private static string FormatPrice(long priceCents, string currency)
+    {
+        var amount = (priceCents / 100m).ToString("0.00", CultureInfo.InvariantCulture);
+        return currency == "CNY" ? $"¥{amount}" : $"{amount} {currency}";
     }
 
     private void BuildView()
@@ -468,7 +573,7 @@ public sealed class PaymentPanel : MonoBehaviour
         menuStatus.color = MutedColor;
         SetHeight(menuStatus.gameObject, 44);
         channels = AddScrollList(dialog, "Channels");
-        AddButton(dialog, "关闭", CloseMenu);
+        menuCloseLabel = AddButton(dialog, "关闭", CloseMenu).GetComponentInChildren<Text>();
         menu.gameObject.SetActive(false);
     }
 

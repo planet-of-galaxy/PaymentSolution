@@ -4,6 +4,10 @@ import { createServer } from 'node:http';
 const host = '127.0.0.1';
 const port = Number(process.env.PORT ?? 8787);
 const maxBodyBytes = 16 * 1024;
+const paymentChannel = process.env.MOCK_PAYMENT_CHANNEL ?? 'mock';
+if (paymentChannel !== 'mock' && paymentChannel !== 'wechat_test') {
+  throw new Error('MOCK_PAYMENT_CHANNEL must be mock or wechat_test.');
+}
 
 const products = new Map([
   ['credits_100', { productId: 'credits_100', name: '100 积分', credits: 100, priceCents: 100, currency: 'CNY' }],
@@ -78,8 +82,8 @@ function getOrder(orderId) {
   return order;
 }
 
-function createOrder({ productId, userId, channel = 'mock' }) {
-  if (channel !== 'mock') {
+function createOrder({ productId, userId, channel = paymentChannel }) {
+  if (channel !== paymentChannel) {
     throw new ApiError(400, 'unsupported_channel', 'The payment channel is unavailable.');
   }
   const product = products.get(requiredString(productId, 'productId'));
@@ -97,6 +101,18 @@ function createOrder({ productId, userId, channel = 'mock' }) {
     status: 'pending',
   };
   orders.set(order.orderId, order);
+  if (channel === 'wechat_test') {
+    return {
+      ...order,
+      weChat: {
+        partnerId: 'mock-partner',
+        prepayId: `mock-${order.orderId}`,
+        nonceStr: randomUUID().replaceAll('-', ''),
+        timeStamp: String(Math.floor(Date.now() / 1000)),
+        sign: 'mock-signature',
+      },
+    };
+  }
   return order;
 }
 
@@ -105,6 +121,9 @@ function completePayment({ orderId, result }) {
   const status = resultStatuses.get(result);
   if (!status) {
     throw new ApiError(400, 'invalid_result', 'result must be success, failed, or cancelled.');
+  }
+  if (paymentChannel === 'wechat_test' && status === 'paid') {
+    throw new ApiError(409, 'test_order_cannot_be_paid', 'WeChat test orders cannot be paid.');
   }
   if (order.status === status) {
     return order;
@@ -147,10 +166,13 @@ const server = createServer(async (request, response) => {
       case 'GET /payment/products':
         return sendJson(response, 200, [...products.values()]);
       case 'GET /payment/channels':
-        return sendJson(response, 200, ['mock']);
+        return sendJson(response, 200, [paymentChannel]);
       case 'POST /payment/orders':
         return sendJson(response, 201, createOrder(await readJson(request)));
       case 'POST /mock/payment/pay': {
+        if (paymentChannel !== 'mock') {
+          throw new ApiError(409, 'unsupported_channel', 'The order must be attempted through the WeChat SDK.');
+        }
         const { orderId } = await readJson(request);
         return sendJson(response, 200, completePayment({ orderId, result: mockPaymentResult }));
       }

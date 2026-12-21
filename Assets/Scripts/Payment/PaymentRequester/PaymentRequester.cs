@@ -43,7 +43,9 @@ public static class PaymentRequester
         var body = new JObject { ["productId"] = productId };
         if (channel.HasValue)
         {
-            body["channel"] = channel.Value.ToString().ToLowerInvariant();
+            body["channel"] = channel == PaymentChannel.WeChatTest
+                ? "wechat_test"
+                : channel.Value.ToString().ToLowerInvariant();
         }
         AddUserId(body, userId);
         return SendAsync<MockPaymentOrder>(HttpMethod.Post, OrdersPath, body, cancellationToken, serverUri);
@@ -63,7 +65,7 @@ public static class PaymentRequester
     }
 
     public static Task<MockPaymentOrder> CompletePaymentAsync(
-        string orderId, PaymentStatus result, CancellationToken cancellationToken = default)
+        string orderId, PaymentStatus result, CancellationToken cancellationToken = default, Uri serverUri = null)
     {
         var body = new JObject
         {
@@ -76,7 +78,7 @@ public static class PaymentRequester
                 _ => throw new ArgumentOutOfRangeException(nameof(result), result, "Expected a final payment result."),
             },
         };
-        return SendAsync<MockPaymentOrder>(HttpMethod.Post, CompletePaymentPath, body, cancellationToken);
+        return SendAsync<MockPaymentOrder>(HttpMethod.Post, CompletePaymentPath, body, cancellationToken, serverUri);
     }
 
     public static Task<MockPaymentBalance> GetBalanceAsync(
